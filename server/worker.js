@@ -162,14 +162,19 @@ const SPECIAL_IDS=["eggOne","eggAll","collectAll","collectAbsolute","firstAbsolu
 function collectionFlags(ach,count){let eggOne=count>=1,eggAll=count>=3,collectAll=eggAll&&COLLECT_BASE.every(k=>ach?.[k]===true),collectAbsolute=collectAll&&COLLECT_VOID.every(k=>ach?.[k]===true);return {eggOne,eggAll,collectAll,collectAbsolute}}
 const NETWORK_ACH=["pvpFirst","raceFirst","allModes","coopWin","pvpFive"];function networkAchievements(sql,id){const rows=sql.exec("SELECT mode,COUNT(*) AS n,SUM(CASE WHEN (a=? AND winner=0) OR (b=? AND winner=1) OR winner=2 THEN 1 ELSE 0 END) AS wins FROM rank_matches m WHERE (a=? OR b=?) AND NOT EXISTS(SELECT 1 FROM rank_forfeits f WHERE f.id=m.id) GROUP BY mode",id,id,id,id).toArray();const m=Object.fromEntries(rows.map(x=>[x.mode,x]));return {pvpFirst:!!m.pvp?.n,raceFirst:!!m.race?.n,allModes:!!(m.pvp?.n&&m.coop?.n&&m.race?.n),coopWin:(m.coop?.wins||0)>0,pvpFive:(m.pvp?.wins||0)>=3}}function syncNetworkAch(sql,id,data){const net=networkAchievements(sql,id);if(data?.profile){data.profile.ach||={};for(const k of NETWORK_ACH){if(net[k])data.profile.ach[k]=true;else delete data.profile.ach[k]}for(const k of ["combo10","reflect30","kills1000","wave10","finalClean"])delete data.profile.ach[k];if(data.profile.title&&(["combo10","reflect30","kills1000","wave10","finalClean"].includes(data.profile.title)||NETWORK_ACH.includes(data.profile.title)&&!net[data.profile.title]))data.profile.title=null}return net}
 function partnerClaimed(sql,id){return sql.exec("SELECT account_id FROM partner_rewards WHERE account_id=?",id).toArray().length>0}
+function grantExclusiveUnique(sql,kind,id,at){
+ if(kind!=="firstSecrets"&&kind!=="firstAbsolute")return;
+ sql.exec("INSERT OR IGNORE INTO unique_titles(kind,account_id,awarded_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM unique_titles WHERE account_id=? AND kind IN ('firstSecrets','firstAbsolute'))",kind,id,at,id);
+}
 function specialAwards(sql,a,data){
  const net=syncNetworkAch(sql,a.id,data);
  const count=sql.exec("SELECT COUNT(*) AS n FROM account_eggs WHERE account_id=?",a.id).one().n;
  let flags={...collectionFlags({...data?.profile?.ach,...net},count),...net,partnerBonus:partnerClaimed(sql,a.id)};
- if(a.role==="player"&&flags.collectAbsolute)sql.exec("INSERT OR IGNORE INTO unique_titles(kind,account_id,awarded_at) VALUES (?,?,?)","firstAbsolute",a.id,new Date().toISOString());
- // Preserve the actual first finder already recorded by the egg service.
+ // The historical first secret finder gets priority, unless already holding the other unique award.
  const first=sql.exec("SELECT a.id,f.found_at FROM account_first f JOIN accounts a ON a.nick=f.label AND a.role='player' WHERE f.achievement='all'").toArray()[0];
- if(first)sql.exec("INSERT OR IGNORE INTO unique_titles(kind,account_id,awarded_at) VALUES (?,?,?)","firstSecrets",first.id,first.found_at);
+ if(first)grantExclusiveUnique(sql,"firstSecrets",first.id,first.found_at);
+ if(a.role==="player"&&flags.eggAll)grantExclusiveUnique(sql,"firstSecrets",a.id,new Date().toISOString());
+ if(a.role==="player"&&flags.collectAbsolute)grantExclusiveUnique(sql,"firstAbsolute",a.id,new Date().toISOString());
  const owned=sql.exec("SELECT kind FROM unique_titles WHERE account_id=?",a.id).toArray().map(x=>x.kind);
  flags.firstAbsolute=a.role==="player"&&owned.includes("firstAbsolute");flags.firstSecrets=a.role==="player"&&owned.includes("firstSecrets");
  return flags;
